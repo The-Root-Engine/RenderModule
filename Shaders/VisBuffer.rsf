@@ -1,0 +1,32 @@
+// Root Engine / Render Module
+
+#version 450
+#include "Common.rsh"
+
+#ifdef SHADER_VERTEX
+#extension GL_EXT_nonuniform_qualifier : require
+
+// layout(location = 0) in vec3 inPosition;
+layout(location = 0) flat out uint OutMeshID;
+
+void MainVS()
+{
+    uint32 MeshID = uint32(gl_InstanceIndex);
+    
+    FSceneStaticMesh SceneStaticMesh = Scene.StaticMeshes[MeshID];
+    vec3 Location = MegaVertexBuffer.Vertices[gl_VertexIndex].Location;
+    
+    gl_Position = FrameData.CameraViewProj * SceneStaticMesh.Transform * vec4(Location, 1.0);
+    OutMeshID = MeshID;
+}
+#endif
+
+#ifdef SHADER_FRAGMENT
+layout(location = 0) flat in uint32 InMeshID;
+layout(location = 0) out uvec2 OutVisBufferData;
+
+void MainFS()
+{
+    OutVisBufferData = uvec2(InMeshID, uint32(gl_PrimitiveID));
+}
+#endif

@@ -1,0 +1,64 @@
+// Root Engine / Render Module
+
+#version 450
+#include "Common.rsh"
+#include "PLCS.rsh"
+
+#ifdef SHADER_COMPUTE
+layout(set = 1, binding = 0) writeonly buffer FPlcsBuffer {
+    FPlcsItem Items[EXAMPLE_PLCS_ITEMS_NUM];
+} PlcsBuffer;
+
+layout(local_size_x = 64) in;
+
+void MainCS()
+{
+    const uint Index = gl_GlobalInvocationID.x;
+    if(Index >= EXAMPLE_RENDERING_SCENE_MAX_LIGHTS) return;
+    FSceneLight Light = Scene.Lights[Index];
+    if(Light.ColorAndRadius.w == 0.f) return;
+    
+    uint Offset = Index * EXAMPLE_PLCS_TPL;
+    uint Count = 0;
+    
+    vec3 LightWorldLocation = Light.Transform[3].xyz;
+    float LightRadius = Light.ColorAndRadius.w;
+    
+    for(uint32 MeshIdx = 0u; MeshIdx < EXAMPLE_RENDERING_SCENE_MAX_STATIC_MESHES; ++MeshIdx)
+    {
+        if(Count >= EXAMPLE_PLCS_TPL) break;
+        
+        FSceneStaticMesh Mesh = Scene.StaticMeshes[MeshIdx];
+        uint32 IndexCount = Mesh.GeometryInfo.IndexCount;
+        if(IndexCount == 0u) continue;
+        
+        vec3 LightLocalLocation = (inverse(Mesh.Transform) * vec4(LightWorldLocation, 1.0)).xyz;
+        
+        for(uint32 PrimIdx = 0u; PrimIdx < IndexCount / 3u; ++PrimIdx)
+        {
+            if(Count >= EXAMPLE_PLCS_TPL) break;
+
+            uint32 I0 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 0u];
+            uint32 I1 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 1u];
+            uint32 I2 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 2u];
+
+            uint32 G0 = I0 + Mesh.GeometryInfo.VertexOffset;
+            uint32 G1 = I1 + Mesh.GeometryInfo.VertexOffset;
+            uint32 G2 = I2 + Mesh.GeometryInfo.VertexOffset;
+
+            vec3 P0 = MegaVertexBuffer.Vertices[G0].Location;
+            vec3 P1 = MegaVertexBuffer.Vertices[G1].Location;
+            vec3 P2 = MegaVertexBuffer.Vertices[G2].Location;
+
+            if(PLCS_IntersectTriangleSphere(LightLocalLocation, LightRadius, P0, P1, P2))
+            {
+                PlcsBuffer.Items[Offset + Count] = FPlcsItem(MeshIdx, PrimIdx);
+                Count += 1;
+            }
+        }
+    }
+    
+    if(Count < EXAMPLE_PLCS_TPL)
+        PlcsBuffer.Items[Offset + Count] = FPlcsItem(0xFFFFFFFF, 0xFFFFFFFF);
+}
+#endif

@@ -1,0 +1,55 @@
+// Root Engine / Render Module
+
+#version 450
+#include "Common.rsh"
+
+struct VkDrawIndexedIndirectCommand {
+    uint32 IndexCount;
+    uint32 InstanceCount;
+    uint32 FirstIndex;
+    int32  VertexOffset;
+    uint32 FirstInstance;
+};
+
+#ifdef SHADER_COMPUTE
+layout(set = 1, binding = 0, std430) writeonly buffer FIndirectBuffer {
+    VkDrawIndexedIndirectCommand Commands[];
+} IndirectBuffer;
+
+layout(set = 1, binding = 1, std430) writeonly buffer FCounterBuffer {
+    uint32 DrawCount;
+} CounterBuffer;
+
+layout(local_size_x = 64) in;
+
+void MainCS()
+{
+    uint32 MeshID = uint32(gl_GlobalInvocationID.x);
+    if(MeshID >= EXAMPLE_RENDERING_SCENE_MAX_STATIC_MESHES) return;
+
+    FSceneStaticMesh SceneStaticMesh = Scene.StaticMeshes[MeshID];
+    if(SceneStaticMesh.GeometryInfo.IndexCount == 0) return;
+
+    vec3 Center = SceneStaticMesh.Transform[3].xyz;
+
+    bool bVisible = true;
+    for(int i = 0; i < 6; ++i)
+    {
+        if(dot(FrameData.CameraFrustumPlanes[i].xyz, Center) + FrameData.CameraFrustumPlanes[i].w < 0.0)
+        {
+            bVisible = false;
+            break;
+        }
+    }
+    
+    // if(!bVisible) return;
+    
+    uint32 SlotIndex = atomicAdd(CounterBuffer.DrawCount, 1u);
+    
+    IndirectBuffer.Commands[SlotIndex].IndexCount    = SceneStaticMesh.GeometryInfo.IndexCount;
+    IndirectBuffer.Commands[SlotIndex].InstanceCount = 1u;
+    IndirectBuffer.Commands[SlotIndex].FirstIndex    = SceneStaticMesh.GeometryInfo.IndexOffset;
+    IndirectBuffer.Commands[SlotIndex].VertexOffset  = SceneStaticMesh.GeometryInfo.VertexOffset;
+    IndirectBuffer.Commands[SlotIndex].FirstInstance = MeshID;
+}
+#endif

@@ -1,0 +1,49 @@
+// Root Engine / Render Module
+
+#version 450
+#include "Common.rsh"
+#include "Clustering.rsh"
+
+#ifdef SHADER_COMPUTE
+
+layout(set = 1, binding = 0) writeonly buffer FClusteringBuffer {
+    uint32 LightIndex[EXAMPLE_CLUSTERING_LPC * EXAMPLE_CLUSTERING_NUM_ALL];
+} ClusteringBuffer;
+
+layout(local_size_x = 64) in;
+
+void MainCS()
+{
+    const uint ClusterIndex = gl_GlobalInvocationID.x;
+    if(ClusterIndex >= EXAMPLE_CLUSTERING_NUM_ALL) return;
+    FCluster Cluster = Clustering_Index2Cluster(ClusterIndex);
+    uint Offset = ClusterIndex * EXAMPLE_CLUSTERING_LPC;
+    
+    vec3 MinAABB;
+    vec3 MaxAABB;
+    Clustering_Cluster2ViewAABB(Cluster, MinAABB, MaxAABB);
+    
+    uint VisibleLightsCount = 0;
+    for(uint l = 0; l < EXAMPLE_RENDERING_SCENE_MAX_LIGHTS; ++l)
+    {
+        FSceneLight Light = Scene.Lights[l];
+        
+        vec3 LightLocation = Clustering_World2View(Light.Transform[3].xyz);
+        float Radius = Light.ColorAndRadius.w;
+        
+        vec3 ClosestPoint = clamp(LightLocation, MinAABB, MaxAABB);
+        vec3 Delta = ClosestPoint - LightLocation;
+        float DistSq = dot(Delta, Delta);
+        
+        if(DistSq <= (Radius * Radius))
+            if(VisibleLightsCount < EXAMPLE_CLUSTERING_LPC)
+            {
+                ClusteringBuffer.LightIndex[Offset + VisibleLightsCount] = l;
+                VisibleLightsCount += 1;
+            }
+    }
+    
+    if(VisibleLightsCount < EXAMPLE_CLUSTERING_LPC)
+        ClusteringBuffer.LightIndex[Offset + VisibleLightsCount] = 0xFFFFFFFF;
+}
+#endif

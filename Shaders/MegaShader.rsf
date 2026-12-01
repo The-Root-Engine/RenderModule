@@ -1,0 +1,318 @@
+// Root Engine / Render Module
+
+#version 450
+#include "Common.rsh"
+#include "Megashader.rsh"
+#include "Clustering.rsh"
+#include "PLCS.rsh"
+
+#ifdef SHADER_VERTEX
+layout(location = 0) out vec2 OutUV;
+
+vec2 Positions[3] = vec2[](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+);
+
+vec2 UVs[3] = vec2[](
+    vec2(0.0, 0.0),
+    vec2(2.0, 0.0),
+    vec2(0.0, 2.0)
+);
+
+void MainVS() 
+{
+    gl_Position = vec4(Positions[gl_VertexIndex], 0.0, 1.0);
+    OutUV = UVs[gl_VertexIndex];
+}
+#endif
+
+#ifdef SHADER_FRAGMENT
+layout(set = 1, binding = 0) uniform usampler2D VisBufferTexture;
+layout(set = 1, binding = 1) uniform sampler2D DepthTexture;
+layout(set = 1, binding = 2) readonly buffer FClusteringBuffer {
+    uint32 LightIndex[EXAMPLE_CLUSTERING_LPC * EXAMPLE_CLUSTERING_NUM_X * EXAMPLE_CLUSTERING_NUM_Y * EXAMPLE_CLUSTERING_NUM_Z];
+} ClusteringBuffer;
+layout(set = 1, binding = 3) readonly buffer FPlcsBuffer {
+    FPlcsItem Items[EXAMPLE_PLCS_ITEMS_NUM];
+} PlcsBuffer;
+
+layout(location = 0) in vec2 InUV;
+layout(location = 0) out vec4 OutColor;
+
+bool IntersectRayAABB(in vec3 InLocalOrig, in vec3 InLocalDir, in float InMaxDist, in vec3 InBoxMin, in vec3 InBoxMax)
+{
+    vec3 InvDir = 1.0 / (InLocalDir + mix(vec3(1e-6), vec3(0.0), step(vec3(1e-6), abs(InLocalDir))));
+    
+    vec3 T0 = (InBoxMin - InLocalOrig) * InvDir;
+    vec3 T1 = (InBoxMax - InLocalOrig) * InvDir;
+
+    vec3 Tmin = min(T0, T1);
+    vec3 Tmax = max(T0, T1);
+
+    float Tnear = max(max(Tmin.x, Tmin.y), Tmin.z);
+    float Tfar  = min(min(Tmax.x, Tmax.y), Tmax.z);
+
+    return (Tnear <= Tfar && Tfar > 0.0 && Tnear < InMaxDist);
+}
+
+bool MegaShader_IntersectRayTriangle(in vec3 InOrig, in vec3 InDir, in float InMaxDist, in vec3 InV0, in vec3 InV1, in vec3 InV2)
+{
+    const float Epsilon = 1e-7;
+
+    vec3 Edge1 = InV1 - InV0;
+    vec3 Edge2 = InV2 - InV0;
+
+    vec3 H = cross(InDir, Edge2);
+    float Det = dot(Edge1, H);
+
+    // if(Det < Epsilon) return false;
+
+    vec3 S = InOrig - InV0;
+    float U = dot(S, H);
+    if(U < 0.0 || U > Det) return false;
+
+    vec3 Q = cross(S, Edge1);
+    float V = dot(InDir, Q);
+
+    if(V < 0.0 || U + V > Det) return false;
+
+    float T = dot(Edge2, Q) / Det;
+
+    return (T > 0.001 && T < InMaxDist);
+}
+
+/**
+float MegaShader_TraceShadowRay(in vec3 InPixelWorldLocation, in vec3 InPixelNormal, in vec3 InLightWorldLocation, in uint32 InCurrentMeshID, in uint32 InCurrentPrimitiveID)
+{
+    vec3 RayDir = InLightWorldLocation - InPixelWorldLocation;
+    float RayLength = length(RayDir);
+    if(RayLength < 0.001) return 1.0;
+    RayDir /= RayLength;
+
+    if(dot(InPixelNormal, RayDir) <= 0.0) return 0.0;
+    
+    vec3 LightToPixelDir = -RayDir;
+    vec3 RayOrig = InLightWorldLocation;
+    float LocalMaxDist = RayLength - 0.001f;
+    
+    for(uint32 MeshIdx = 0u; MeshIdx < EXAMPLE_RENDERING_SCENE_MAX_STATIC_MESHES; ++MeshIdx)
+    {
+        FSceneStaticMesh Mesh = Scene.StaticMeshes[MeshIdx];
+        if(Mesh.GeometryInfo.IndexCount == 0u) continue;
+        
+        // vec3 BoxMin = vec3(-1.0); // Замени на реальные Mesh.GeometryInfo.BoxMin из буфера
+        // vec3 BoxMax = vec3(1.0);  // Замени на реальные Mesh.GeometryInfo.BoxMax из буфера
+        // 
+        // if(!IntersectRayAABB(LocalOrig, LocalDir, LocalMaxDist, BoxMin, BoxMax)) continue;
+        
+        mat4 InvTransform = inverse(Mesh.Transform);
+        vec3 LocalOrig = (InvTransform * vec4(RayOrig, 1.0)).xyz;
+        vec3 LocalDir  = (InvTransform * vec4(LightToPixelDir, 0.0)).xyz;
+        
+        for(uint32 PrimIdx = 0u; PrimIdx < Mesh.GeometryInfo.IndexCount / 3u; ++PrimIdx)
+        {
+            // if(MeshIdx == InCurrentMeshID && PrimIdx == InCurrentPrimitiveID) continue;
+            
+            uint32 I0 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 0u];
+            uint32 I1 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 1u];
+            uint32 I2 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + PrimIdx * 3u + 2u];
+            
+            uint32 G0 = I0 + Mesh.GeometryInfo.VertexOffset;
+            uint32 G1 = I1 + Mesh.GeometryInfo.VertexOffset;
+            uint32 G2 = I2 + Mesh.GeometryInfo.VertexOffset;
+            
+            vec3 P0 = MegaVertexBuffer.Vertices[G0].Location;
+            vec3 P1 = MegaVertexBuffer.Vertices[G1].Location;
+            vec3 P2 = MegaVertexBuffer.Vertices[G2].Location;
+            
+            if(MegaShader_IntersectRayTriangle(LocalOrig, LocalDir, LocalMaxDist, P0, P1, P2)) return 0.0;
+        }
+    }
+    
+    return 1.0;
+}
+*/
+
+vec3 MegaShader_TraceShadowRay(
+in vec3 InPixelWorldLocation,
+in vec3 InPixelNormal,
+in vec3 InLightWorldLocation,
+in uint32 InLightIndex,          // <-- Передаем индекс текущего света
+in uint32 InCurrentMeshID,
+in uint32 InCurrentPrimitiveID)
+{
+    vec3 RayDir = InLightWorldLocation - InPixelWorldLocation;
+    float RayLength = length(RayDir);
+    if(RayLength < 0.001) return vec3(1.0);
+    RayDir /= RayLength;
+
+    if(dot(InPixelNormal, RayDir) <= 0.0) return vec3(0.0);
+
+    // Луч пускаем из источника света к пикселю (или наоборот, тут из источника)
+    vec3 LightToPixelDir = -RayDir;
+    vec3 RayOrig = InLightWorldLocation;
+    float LocalMaxDist = RayLength - 0.001f; // Избегаем self-shadowing у пикселя
+
+    // Вычисляем смещение в вашем PlcsBuffer для данной лампы
+    uint32 PlcsOffset = InLightIndex * EXAMPLE_PLCS_TPL;
+
+    // Обходим только те треугольники, которые Compute-шейдер записал для этого света
+    for(uint32 i = 0u; i < EXAMPLE_PLCS_TPL; ++i)
+    {
+        FPlcsItem Item = PlcsBuffer.Items[PlcsOffset + i];
+
+        // 0xFFFFFFFF означает, что список треугольников для этой лампы закончился
+        if(Item.MeshID == 0xFFFFFFFF) break;
+
+        // Пропускаем тот самый треугольник, который мы сейчас рендерим (self-shadowing)
+        // if(Item.MeshID == InCurrentMeshID && Item.PrimitiveID == InCurrentPrimitiveID) continue; // return vec3(0.0, 1.0, 0.0);
+
+        FSceneStaticMesh Mesh = Scene.StaticMeshes[Item.MeshID];
+
+        // Переводим луч из World Space в Local Space конкретного меша
+        mat4 InvTransform = inverse(Mesh.Transform);
+        vec3 LocalOrig = (InvTransform * vec4(RayOrig, 1.0)).xyz;
+        vec3 LocalDir  = (InvTransform * vec4(LightToPixelDir, 0.0)).xyz;
+
+        // Выборка индексов треугольника
+        uint32 I0 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + Item.PrimitiveID * 3u + 0u];
+        uint32 I1 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + Item.PrimitiveID * 3u + 1u];
+        uint32 I2 = MegaIndexBuffer.Indices[Mesh.GeometryInfo.IndexOffset + Item.PrimitiveID * 3u + 2u];
+
+        // Выборка вершин в локальных координатах меша
+        uint32 G0 = I0 + Mesh.GeometryInfo.VertexOffset;
+        uint32 G1 = I1 + Mesh.GeometryInfo.VertexOffset;
+        uint32 G2 = I2 + Mesh.GeometryInfo.VertexOffset;
+
+        vec3 P0 = MegaVertexBuffer.Vertices[G0].Location;
+        vec3 P1 = MegaVertexBuffer.Vertices[G1].Location;
+        vec3 P2 = MegaVertexBuffer.Vertices[G2].Location;
+
+        // Проверяем пересечение луча с треугольником в локальном пространстве
+        if(MegaShader_IntersectRayTriangle(LocalOrig, LocalDir, LocalMaxDist, P0, P1, P2))
+        {
+            return vec3(1.0, 0.0, 0.0); // Тень! Пересечение найдено, дальше можно не искать
+        }
+    }
+
+    return vec3(0.0, 0.0, 1.0); // Свет дошел беспрепятственно
+}
+
+void MainFS()
+{
+    vec2 PixelCoord = gl_FragCoord.xy;
+
+    uvec2 VisBufferData = texelFetch(VisBufferTexture, ivec2(PixelCoord), 0).rg;
+    uint32 MeshID = uint32(VisBufferData.x);
+    uint32 PrimitiveID = uint32(VisBufferData.y);
+    if(MeshID == 0xFFFFFFFF)
+    {
+        OutColor = vec4(0.05, 0.05, 0.08, 1.0);
+        return;
+    }
+
+    uint LeftID   = texelFetch(VisBufferTexture, ivec2(PixelCoord) + ivec2(-1,  0), 0).x;
+    uint RightID  = texelFetch(VisBufferTexture, ivec2(PixelCoord) + ivec2( 1,  0), 0).x;
+    uint TopID    = texelFetch(VisBufferTexture, ivec2(PixelCoord) + ivec2( 0,  1), 0).x;
+    uint BottomID = texelFetch(VisBufferTexture, ivec2(PixelCoord) + ivec2( 0, -1), 0).x;
+
+    if(MeshID != LeftID || MeshID != RightID || MeshID != TopID || MeshID != BottomID)
+    {
+        OutColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    FMegaShaderPixel Pixel = MegaShader_UnpackPixel(MeshID, PrimitiveID, PixelCoord);
+    
+    /**
+    vec3 DebugColor = vec3(0.0, 0.0, 1.0);
+    
+    for(uint32 LightIdx = 0u; LightIdx < 2; ++LightIdx)
+    {
+        uint32 PlcsOffset = LightIdx * EXAMPLE_PLCS_TPL;
+
+        // Бежим по списку треугольников текущей лампы
+        for(uint32 i = 0u; i < EXAMPLE_PLCS_TPL; ++i)
+        {
+            FPlcsItem Item = PlcsBuffer.Items[PlcsOffset + i];
+
+            // Если список этой лампы пуст или кончился — переходим к следующей лампе
+            if(Item.MeshID == 0xFFFFFFFF) continue;
+
+            // ЕСЛИ ТЕКУЩИЙ ПИКСЕЛЬ принадлежит треугольнику, который лампа занесла в буфер:
+            if(Item.MeshID == MeshID && Item.PrimitiveID == PrimitiveID)
+            {
+                DebugColor = vec4(1.0, 0.0, 0.0, 1.0).rgb; // КРАСНЫЙ — полигон успешно нашелся!
+                break;
+            }
+        }
+
+        // Если уже нашли этот полигон у какой-то лампы, останавливаем общий перебор
+        if(DebugColor.r == 1.0) break;
+    }
+
+    // Выводим чистый результат дебага без тонирования и гаммы
+    OutColor = vec4(DebugColor, 1.0);
+    return;
+    */
+    
+    // OutColor = vec4((Pixel.WorldNormal), 1.0);
+    // return;
+
+    // FCluster Cluster = FClustering_GetClusterIndex(Pixel.WorldLocation, PixelCoord);
+    // OutColor.r = float(Cluster.x) / float(EXAMPLE_CLUSTERING_NUM_X - 1u);
+    // OutColor.g = float(Cluster.y) / float(EXAMPLE_CLUSTERING_NUM_Y - 1u);
+    // OutColor.b = float(Cluster.z) / float(EXAMPLE_CLUSTERING_NUM_Z - 1u);
+    // OutColor.a = 1.0;
+
+    // FCluster ClusterDebug3 = Clustering_GetClusterIndex(Pixel.WorldLocation, PixelCoord);
+    // OutColor.r = ClusterDebug3.z == 0 ? 1.0 : float(ClusterDebug3.x) / float(EXAMPLE_CLUSTERING_NUM_X - 1u); // X -> КРАСНЫЙ
+    // OutColor.g = ClusterDebug3.z == 0 ? 0.0 : float(ClusterDebug3.y) / float(EXAMPLE_CLUSTERING_NUM_Y - 1u); // Y -> ЗЕЛЕНЫЙ
+    // OutColor.b = ClusterDebug3.z == 0 ? 0.0 : float(ClusterDebug3.z) / float(EXAMPLE_CLUSTERING_NUM_Z - 1u); // Z -> СИНИЙ
+    // OutColor.a = 1.0;
+    // OutColor *= max(dot(PixelWorld.Normal, normalize(vec3(0.3, 1.0, 0.5))), 0.0) * 0.6 + 0.4;
+    // return;
+
+    vec3 Albedo = vec3(0.8, 0.8, 0.8);
+    vec3 FinalColor = vec3(0.03);
+
+    FCluster Cluster = Clustering_GetClusterIndex(Pixel.WorldLocation, PixelCoord);
+    uint ClusterIndex = Clustering_Cluster2Index(Cluster);
+
+    for(uint i = 0; i < EXAMPLE_CLUSTERING_LPC; ++i)
+    {
+        uint LightIndex = ClusteringBuffer.LightIndex[ClusterIndex * EXAMPLE_CLUSTERING_LPC + i];
+        if(LightIndex == 0xFFFFFFFF) break;
+
+        FSceneLight Light = Scene.Lights[LightIndex];
+        float Radius = Light.ColorAndRadius.w;
+        if(Radius <= 0.0) continue;
+
+        vec3 LightLocation = Light.Transform[3].xyz;
+
+        vec3 Ldir = LightLocation - Pixel.WorldLocation;
+        float Dist = length(Ldir);
+        if(Dist > Radius) continue;
+        Ldir /= max(Dist, 0.0001);
+
+        float NdotL = max(dot(Pixel.WorldNormal, Ldir), 0.0);
+        if(NdotL <= 0.0) continue;
+        
+        float Att = 1.0 - Dist / Radius;
+        Att *= Att;
+        
+        // vec3 ShadowFactor = MegaShader_TraceShadowRay(Pixel.WorldLocation, Pixel.WorldNormal, LightLocation, LightIndex, MeshID, PrimitiveID);
+        // float ShadowFactor = MegaShader_TraceShadowRay(Pixel.WorldLocation, Pixel.WorldNormal, LightLocation, MeshID, PrimitiveID);
+        vec3 ShadowFactor = vec3(1.0);
+        vec3 LightColor = Light.ColorAndRadius.rgb;
+        FinalColor += Albedo * LightColor * NdotL * Att * ShadowFactor;
+    }
+
+    FinalColor = FinalColor / (FinalColor + vec3(1.0));
+    FinalColor = pow(FinalColor, vec3(1.0 / 2.2));
+
+    OutColor = vec4(FinalColor, 1.0);
+}
+#endif
