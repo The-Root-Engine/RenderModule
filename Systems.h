@@ -8,12 +8,33 @@
 #include "Components.h"
 #include "Structures.h"
 
-struct SRenderPrepareSceneStaticMeshes
+static std::function<void()> GTest1;
+static std::function<void()> GTest2;
+static std::function<void()> GTest3;
+
+struct SRenderModuleFrameBegin
+{
+    // Read  | -
+    // Write | -
+    // After | -
+
+public:
+    static inline FSystemIndex SystemRegistryIndex = -1;
+    
+    static void Execute(const FArchetypeIndex InArchetypeIndex, const uint32 InStartIndex, const uint32 InCount)
+    {
+        GTest1();
+    }
+};
+
+struct SRenderModulePrepareStaticMeshes
 {
     // Read  | CTransform, CStaticMesh
     // Write | -
 
 public:
+    static inline FSystemIndex SystemRegistryIndex = -1;
+    
     static void Execute(const FArchetypeIndex InArchetypeIndex, const uint32 InStartIndex, const uint32 InCount)
     {
         FArchetypeArrayItem& ArchetypeItem = GArchetypeArray::Items[InArchetypeIndex];
@@ -29,12 +50,14 @@ public:
     }
 };
 
-struct SRenderPrepareScenePointLights
+struct SRenderModulePreparePointLights
 {
     // Read  | CTransform, CPointLight
     // Write | -
 
 public:
+    static inline FSystemIndex SystemRegistryIndex = -1;
+    
     static void Execute(const FArchetypeIndex InArchetypeIndex, const uint32 InStartIndex, const uint32 InCount)
     {
         FArchetypeArrayItem& ArchetypeItem = GArchetypeArray::Items[InArchetypeIndex];
@@ -47,5 +70,35 @@ public:
             GScenePtr->Lights[i].Transform = Transforms[i].ToMatrix();
             GScenePtr->Lights[i].ColorAndRadius = glm::vec4(CPointLights[i].ColorR, CPointLights[i].ColorG, CPointLights[i].ColorB, CPointLights[i].Radius);
         }
+    }
+};
+
+struct SRenderModulePrepareCommands
+{
+    // Read  | -
+    // Write | -
+    // After | -
+
+public:
+    static inline FSystemIndex SystemRegistryIndex = -1;
+    
+    static void Execute(const FArchetypeIndex InArchetypeIndex, const uint32 InStartIndex, const uint32 InCount)
+    {
+        GTest2();
+    }
+};
+
+struct SRenderModuleFrameEnd
+{
+    // Read  | -
+    // Write | -
+    // After | SRenderModulePrepareStaticMeshes, SRenderModulePreparePointLights, SRenderModulePrepareCommands
+
+public:
+    static inline FSystemIndex SystemRegistryIndex = -1;
+    
+    static void Execute(const FArchetypeIndex InArchetypeIndex, const uint32 InStartIndex, const uint32 InCount)
+    {
+        GTest3();
     }
 };
