@@ -80,8 +80,6 @@ struct FScene
     FSceneLight Lights[EXAMPLE_RENDERING_SCENE_MAX_LIGHTS];
 };
 
-static inline FScene* GScenePtr = nullptr;
-
 class FGeometryAtrium
 {
     
@@ -114,3 +112,6 @@ private:
     uint32 CurrentVertexCount = 0;
     uint32 CurrentIndexCount  = 0;
 };
+
+static inline FScene* GScenePtr = nullptr;
+static inline FFrameData* GFrameDataPtr = nullptr;

@@ -18,3 +18,8 @@ struct CPointLight
     float ColorB = 0.f;
     float Radius = 10.f;
 };
+
+struct CCamera
+{
+    static inline uint32 ComponentRegistryIndex = -1;
+};
